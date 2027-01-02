@@ -49,7 +49,7 @@ for (const engine of (process.env.ENGINES ?? "chromium webkit").split(" "))
       // One of the three switches of this Machine: it is stored, and the others stay.
       const policy = async () => (await get("/api/session-maintenance")).body[0].policy;
       const before = await policy();
-      assert.equal(before.reclaim_on_capacity, false);
+      assert.equal(before.reclaim_on_capacity, undefined);
       const open = async () => {
         await page.goto(`${origin}/?session=n-t0000000`, { waitUntil: "domcontentloaded" });
         await page.getByText("ANSWER-1 begins").first().waitFor({ timeout: 45_000 });
@@ -72,6 +72,20 @@ for (const engine of (process.env.ENGINES ?? "chromium webkit").split(" "))
       await kept.evaluate((node: any) => node.scrollIntoView({ block: "center" }));
       await page.waitForTimeout(300);
       await page.screenshot({ path: `${out}/${name}-maintenance.png` });
+      // Places: nobody chose, on, off, and back again.
+      const places = page.getByLabel("Free idle workers for queued messages", { exact: true }).first();
+      const rule = (text: string) => page.locator("[data-place-rule]").getByText(text, { exact: true }).waitFor({ timeout: 10_000 });
+      await rule("Not set: idle sessions give their place at once.");
+      await places.click();
+      await rule("Idle sessions give their place after 1 hour of rest.");
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: `${out}/${name}-places.png` });
+      await places.click();
+      await rule("Idle sessions keep their place. Messages wait.");
+      assert.equal((await policy()).reclaim_on_capacity, false);
+      await page.getByRole("button", { name: "Reset: Free idle workers for queued messages" }).click();
+      await rule("Not set: idle sessions give their place at once.");
+      assert.equal((await policy()).reclaim_on_capacity, undefined);
       console.log("ok", name);
     } catch (error) {
       failed++;

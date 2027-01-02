@@ -1,4 +1,13 @@
-import { Alert, Box, Divider, FormControlLabel, Stack, Switch, Typography } from "@mui/material";
+import {
+  Alert,
+  Box,
+  Button,
+  Divider,
+  FormControlLabel,
+  Stack,
+  Switch,
+  Typography,
+} from "@mui/material";
 import { orderedItems } from "./aboutPreferences";
 import { MachineResourceOverview } from "./MachineResourceOverview";
 import { machineResourcesCaption } from "./machineResources";
@@ -6,6 +15,7 @@ import {
   type CrashedWorker,
   type MaintenanceMachine,
   type MaintenancePolicy,
+  type MaintenanceSwitch,
   useSessionMaintenanceController,
 } from "./useSessionMaintenanceController";
 
@@ -16,7 +26,50 @@ function attachedFor(ms: number): string {
   return minutes < 120 ? `${minutes} min` : `${Math.floor(minutes / 60)} h`;
 }
 
-const controls: [keyof MaintenancePolicy, string][] = [
+/** What holds for the places of idle sessions. Unset is not the same as off. */
+function placeRule({
+  reclaim_on_capacity: on,
+  reclaim_rest_ms: rest = 0,
+}: MaintenancePolicy): string {
+  if (on === undefined) return "Not set: idle sessions give their place at once.";
+  if (!on) return "Idle sessions keep their place. Messages wait.";
+  const minutes = Math.ceil(rest / 60_000);
+  const [count, unit] =
+    minutes > 0 && minutes % 60 === 0 ? [minutes / 60, "hour"] : [minutes, "minute"];
+  return `Idle sessions give their place after ${count} ${unit}${count === 1 ? "" : "s"} of rest.`;
+}
+
+/** Under the switch of a service with the third state. */
+function PlaceRule(props: {
+  policy: MaintenancePolicy;
+  label: string;
+  disabled: boolean;
+  reset: () => void;
+}): React.JSX.Element {
+  return (
+    <Stack
+      direction="row"
+      data-place-rule
+      sx={{ alignItems: "center", justifyContent: "space-between", gap: 1 }}
+    >
+      <Typography variant="caption" color="text.secondary">
+        {placeRule(props.policy)}
+      </Typography>
+      {props.policy.reclaim_on_capacity !== undefined && (
+        <Button
+          size="small"
+          aria-label={`Reset: ${props.label}`}
+          disabled={props.disabled}
+          onClick={props.reset}
+        >
+          Reset
+        </Button>
+      )}
+    </Stack>
+  );
+}
+
+const controls: [MaintenanceSwitch, string][] = [
   ["memory_reclaim", "Sleep idle sessions at low memory"],
   ["reclaim_on_capacity", "Free idle workers for queued messages"],
   ["auto_update_idle_sessions", "Update idle Providers automatically"],
@@ -120,29 +173,40 @@ export function SessionMaintenancePanel({
                 Automatic maintenance
               </Typography>
               {controls.map(([key, label]) => (
-                <FormControlLabel
-                  key={key}
-                  label={label}
-                  slotProps={{ typography: { variant: "body2" } }}
-                  sx={{
-                    m: 0,
-                    display: "flex",
-                    justifyContent: "space-between",
-                    minHeight: 44,
-                    gap: 1,
-                  }}
-                  labelPlacement="start"
-                  control={
-                    <Switch
-                      size="small"
-                      checked={row.policy[key]}
+                <Box key={key}>
+                  <FormControlLabel
+                    label={label}
+                    slotProps={{ typography: { variant: "body2" } }}
+                    sx={{
+                      m: 0,
+                      display: "flex",
+                      justifyContent: "space-between",
+                      minHeight: 44,
+                      gap: 1,
+                    }}
+                    labelPlacement="start"
+                    control={
+                      <Switch
+                        size="small"
+                        checked={row.policy[key] === true}
+                        disabled={!row.can_configure || pending !== undefined}
+                        onChange={(_, checked) => {
+                          void update(row, key, checked);
+                        }}
+                      />
+                    }
+                  />
+                  {key === "reclaim_on_capacity" && row.policy.reclaim_rest_ms !== undefined && (
+                    <PlaceRule
+                      policy={row.policy}
+                      label={label}
                       disabled={!row.can_configure || pending !== undefined}
-                      onChange={(_, checked) => {
-                        void update(row, key, checked);
+                      reset={() => {
+                        void update(row, key, null);
                       }}
                     />
-                  }
-                />
+                  )}
+                </Box>
               ))}
             </Box>
           </Stack>

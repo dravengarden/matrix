@@ -8873,6 +8873,8 @@ pub struct MaintenanceAsk {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reclaim_on_capacity: Option<CallFlag>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub reclaim_reset: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_update: Option<CallFlag>,
 }
 impl<'de> serde::Deserialize<'de> for MaintenanceAsk {
@@ -8886,6 +8888,8 @@ impl<'de> serde::Deserialize<'de> for MaintenanceAsk {
             memory_reclaim: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
             reclaim_on_capacity: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            reclaim_reset: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
             auto_update: Option<CallFlag>,
         }
@@ -8910,6 +8914,7 @@ impl<'de> serde::Deserialize<'de> for MaintenanceAsk {
             machine: wire.machine,
             memory_reclaim: wire.memory_reclaim,
             reclaim_on_capacity: wire.reclaim_on_capacity,
+            reclaim_reset: wire.reclaim_reset,
             auto_update: wire.auto_update,
         })
     }
@@ -8919,7 +8924,9 @@ impl<'de> serde::Deserialize<'de> for MaintenanceAsk {
 pub struct MaintenanceRow {
     pub machine: Id,
     pub memory_reclaim: CallFlag,
-    pub reclaim_on_capacity: CallFlag,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reclaim_on_capacity: Option<CallFlag>,
+    pub reclaim_rest_ms: Count,
     pub auto_update: CallFlag,
 }
 impl<'de> serde::Deserialize<'de> for MaintenanceRow {
@@ -8929,7 +8936,9 @@ impl<'de> serde::Deserialize<'de> for MaintenanceRow {
         struct Wire {
             machine: Id,
             memory_reclaim: CallFlag,
-            reclaim_on_capacity: CallFlag,
+            #[serde(default, deserialize_with = "present")]
+            reclaim_on_capacity: Option<CallFlag>,
+            reclaim_rest_ms: Count,
             auto_update: CallFlag,
         }
         let wire: Wire = object(d)?;
@@ -8947,10 +8956,17 @@ impl<'de> serde::Deserialize<'de> for MaintenanceRow {
             )));
         }
 
+        if !(0..=9007199254740991).contains(&wire.reclaim_rest_ms) {
+            return Err(serde::de::Error::custom(format!(
+                "MaintenanceRow.reclaim_rest_ms: expected 0..=9007199254740991, got {:?}",
+                wire.reclaim_rest_ms
+            )));
+        }
         Ok(Self {
             machine: wire.machine,
             memory_reclaim: wire.memory_reclaim,
             reclaim_on_capacity: wire.reclaim_on_capacity,
+            reclaim_rest_ms: wire.reclaim_rest_ms,
             auto_update: wire.auto_update,
         })
     }

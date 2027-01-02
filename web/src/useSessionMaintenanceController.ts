@@ -7,9 +7,14 @@ import { lowPriorityInterval } from "./network/bandwidth";
 
 export interface MaintenancePolicy {
   memory_reclaim: boolean;
-  reclaim_on_capacity: boolean;
+  /** Left out while nobody chose, by a service that also names the rest. */
+  reclaim_on_capacity?: boolean;
   auto_update_idle_sessions: boolean;
+  /** How long a session rests before it gives its place. */
+  reclaim_rest_ms?: number;
 }
+
+export type MaintenanceSwitch = Exclude<keyof MaintenancePolicy, "reclaim_rest_ms">;
 
 export interface CrashedWorker {
   id: string;
@@ -83,8 +88,8 @@ export function useSessionMaintenanceController() {
 
   const update = async (
     row: MaintenanceMachine,
-    key: keyof MaintenancePolicy,
-    value: boolean,
+    key: MaintenanceSwitch,
+    value: boolean | null,
   ): Promise<void> => {
     setPending(row.machine.id);
     revision.current += 1;

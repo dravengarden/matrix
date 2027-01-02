@@ -68,14 +68,14 @@ async fn an_idle_session_sleeps_while_its_machine_is_short_of_memory() -> Result
     let machine = first["machine"].clone();
     assert_eq!(
         first,
-        json!({"machine":machine,"memory_reclaim":false,"reclaim_on_capacity":false,"auto_update":false})
+        json!({"machine":machine,"memory_reclaim":false,"reclaim_rest_ms":3_600_000,"auto_update":false})
     );
     quiet_for(&l, 16)?;
     memory(&mut l, 512).await?;
     ensure!(frames(&mut l.ws, 2500).await?.is_empty(), "switched off");
     let on = set(&l, json!({"machine":machine,"memory_reclaim":true})).await?;
     assert_eq!(on["memory_reclaim"], true);
-    assert_eq!(on["reclaim_on_capacity"], false, "the others stay");
+    assert!(on["reclaim_on_capacity"].is_null(), "the others stay");
     // Not before the choice holds after a restart, too.
     let alive = vec![worker(&l.start, 4)];
     again(&mut l, true, alive).await?;
@@ -113,7 +113,7 @@ async fn the_flag_alone_lets_a_place_go_at_once() -> Result<()> {
     finish(&mut l).await?;
     quiet(&mut l.ws).await?;
     configured(&mut l, &["maintenance"], 4).await?;
-    assert_eq!(set(&l, json!({})).await?["reclaim_on_capacity"], false);
+    assert!(set(&l, json!({})).await?["reclaim_on_capacity"].is_null());
     api(&l.host, &create("n-b")).await?;
     let sleep = workers::next(&mut l.ws, "hibernate_session").await?;
     assert_eq!(sleep["session_id"], "n-a");

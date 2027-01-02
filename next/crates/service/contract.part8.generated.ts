@@ -153,11 +153,11 @@ export function decodeLogPage(raw: unknown): T_LogPage | Refusal {
   return { ...(v_worktrees === undefined ? {} : { worktrees: v_worktrees }), commits: v_commits, truncated: v_truncated, head: v_head, ...(v_branch === undefined ? {} : { branch: v_branch }) };
 }
 
-export type T_MaintenanceAsk = { readonly machine?: T_Id; readonly memory_reclaim?: T_CallFlag; readonly reclaim_on_capacity?: T_CallFlag; readonly auto_update?: T_CallFlag };
+export type T_MaintenanceAsk = { readonly machine?: T_Id; readonly memory_reclaim?: T_CallFlag; readonly reclaim_on_capacity?: T_CallFlag; readonly reclaim_reset?: T_CallFlag; readonly auto_update?: T_CallFlag };
 
 export function decodeMaintenanceAsk(raw: unknown): T_MaintenanceAsk | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["machine", "memory_reclaim", "reclaim_on_capacity", "auto_update"];
+  const keys: readonly string[] = ["machine", "memory_reclaim", "reclaim_on_capacity", "reclaim_reset", "auto_update"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   const v_machine = Object.hasOwn(raw, "machine") ? decodeId(raw["machine"]) : undefined;
   if (v_machine instanceof Refusal) return v_machine.at("machine");
@@ -165,16 +165,18 @@ export function decodeMaintenanceAsk(raw: unknown): T_MaintenanceAsk | Refusal {
   if (v_memory_reclaim instanceof Refusal) return v_memory_reclaim.at("memory_reclaim");
   const v_reclaim_on_capacity = Object.hasOwn(raw, "reclaim_on_capacity") ? decodeCallFlag(raw["reclaim_on_capacity"]) : undefined;
   if (v_reclaim_on_capacity instanceof Refusal) return v_reclaim_on_capacity.at("reclaim_on_capacity");
+  const v_reclaim_reset = Object.hasOwn(raw, "reclaim_reset") ? decodeCallFlag(raw["reclaim_reset"]) : undefined;
+  if (v_reclaim_reset instanceof Refusal) return v_reclaim_reset.at("reclaim_reset");
   const v_auto_update = Object.hasOwn(raw, "auto_update") ? decodeCallFlag(raw["auto_update"]) : undefined;
   if (v_auto_update instanceof Refusal) return v_auto_update.at("auto_update");
-  return { ...(v_machine === undefined ? {} : { machine: v_machine }), ...(v_memory_reclaim === undefined ? {} : { memory_reclaim: v_memory_reclaim }), ...(v_reclaim_on_capacity === undefined ? {} : { reclaim_on_capacity: v_reclaim_on_capacity }), ...(v_auto_update === undefined ? {} : { auto_update: v_auto_update }) };
+  return { ...(v_machine === undefined ? {} : { machine: v_machine }), ...(v_memory_reclaim === undefined ? {} : { memory_reclaim: v_memory_reclaim }), ...(v_reclaim_on_capacity === undefined ? {} : { reclaim_on_capacity: v_reclaim_on_capacity }), ...(v_reclaim_reset === undefined ? {} : { reclaim_reset: v_reclaim_reset }), ...(v_auto_update === undefined ? {} : { auto_update: v_auto_update }) };
 }
 
-export type T_MaintenanceRow = { readonly machine: T_Id; readonly memory_reclaim: T_CallFlag; readonly reclaim_on_capacity: T_CallFlag; readonly auto_update: T_CallFlag };
+export type T_MaintenanceRow = { readonly machine: T_Id; readonly memory_reclaim: T_CallFlag; readonly reclaim_on_capacity?: T_CallFlag; readonly reclaim_rest_ms: T_Count; readonly auto_update: T_CallFlag };
 
 export function decodeMaintenanceRow(raw: unknown): T_MaintenanceRow | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["machine", "memory_reclaim", "reclaim_on_capacity", "auto_update"];
+  const keys: readonly string[] = ["machine", "memory_reclaim", "reclaim_on_capacity", "reclaim_rest_ms", "auto_update"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "machine")) return new Refusal("machine", "required");
   const v_machine = decodeId(raw["machine"]);
@@ -182,13 +184,15 @@ export function decodeMaintenanceRow(raw: unknown): T_MaintenanceRow | Refusal {
   if (!Object.hasOwn(raw, "memory_reclaim")) return new Refusal("memory_reclaim", "required");
   const v_memory_reclaim = decodeCallFlag(raw["memory_reclaim"]);
   if (v_memory_reclaim instanceof Refusal) return v_memory_reclaim.at("memory_reclaim");
-  if (!Object.hasOwn(raw, "reclaim_on_capacity")) return new Refusal("reclaim_on_capacity", "required");
-  const v_reclaim_on_capacity = decodeCallFlag(raw["reclaim_on_capacity"]);
+  const v_reclaim_on_capacity = Object.hasOwn(raw, "reclaim_on_capacity") ? decodeCallFlag(raw["reclaim_on_capacity"]) : undefined;
   if (v_reclaim_on_capacity instanceof Refusal) return v_reclaim_on_capacity.at("reclaim_on_capacity");
+  if (!Object.hasOwn(raw, "reclaim_rest_ms")) return new Refusal("reclaim_rest_ms", "required");
+  const v_reclaim_rest_ms = decodeCount(raw["reclaim_rest_ms"]);
+  if (v_reclaim_rest_ms instanceof Refusal) return v_reclaim_rest_ms.at("reclaim_rest_ms");
   if (!Object.hasOwn(raw, "auto_update")) return new Refusal("auto_update", "required");
   const v_auto_update = decodeCallFlag(raw["auto_update"]);
   if (v_auto_update instanceof Refusal) return v_auto_update.at("auto_update");
-  return { machine: v_machine, memory_reclaim: v_memory_reclaim, reclaim_on_capacity: v_reclaim_on_capacity, auto_update: v_auto_update };
+  return { machine: v_machine, memory_reclaim: v_memory_reclaim, ...(v_reclaim_on_capacity === undefined ? {} : { reclaim_on_capacity: v_reclaim_on_capacity }), reclaim_rest_ms: v_reclaim_rest_ms, auto_update: v_auto_update };
 }
 
 export type T_MaintenanceRows = readonly T_MaintenanceRow[];
@@ -775,18 +779,4 @@ export function decodeSideControl(raw: unknown): T_SideControl | Refusal {
   const v_discard = decodeCallFlag(raw["discard"]);
   if (v_discard instanceof Refusal) return v_discard.at("discard");
   return { session: v_session, operation: v_operation, worker: v_worker, discard: v_discard };
-}
-
-export type T_SideRead = { readonly session: T_Id; readonly operation?: T_Id };
-
-export function decodeSideRead(raw: unknown): T_SideRead | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session", "operation"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
-  const v_session = decodeId(raw["session"]);
-  if (v_session instanceof Refusal) return v_session.at("session");
-  const v_operation = Object.hasOwn(raw, "operation") ? decodeId(raw["operation"]) : undefined;
-  if (v_operation instanceof Refusal) return v_operation.at("operation");
-  return { session: v_session, ...(v_operation === undefined ? {} : { operation: v_operation }) };
 }

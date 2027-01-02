@@ -9,10 +9,12 @@ import type { T_SettingsSnapshot } from "../crates/service/account/contract.gene
 import type { T_Summary } from "../crates/service/contract.generated.ts";
 
 export type Located = { readonly machine: string | undefined; readonly summary: T_Summary };
-/** The three switches of a Machine, by their older names. */
-const policy = (row: T_MaintenanceRow | undefined): Record<string, boolean> => ({
+/** The three switches of a Machine, by their older names. The one for places is
+ *  left out while nobody chose. The page says what holds then. */
+const policy = (row: T_MaintenanceRow | undefined): Record<string, boolean | number> => ({
   memory_reclaim: row?.memory_reclaim === true,
-  reclaim_on_capacity: row?.reclaim_on_capacity === true,
+  ...(row === undefined ? { reclaim_on_capacity: false } : { reclaim_rest_ms: row.reclaim_rest_ms }),
+  ...(row?.reclaim_on_capacity === undefined ? {} : { reclaim_on_capacity: row.reclaim_on_capacity }),
   auto_update_idle_sessions: row?.auto_update === true,
 });
 
@@ -30,13 +32,16 @@ export async function switches(call: Call, choice: unknown, signal: AbortSignal,
   return told instanceof Refusal ? new Response(null, { status: 502 }) : told.machines;
 }
 
-/** Changes one Machine. What the body does not name stays. */
+/** Changes one Machine. What the body does not name stays, and `null` takes the choice for places back. */
 export async function change(req: Request, name: string, call: Call, choice: unknown): Promise<Response> {
   const body: unknown = await req.json().catch(() => undefined);
   if (!record(body)) return new Response("Invalid request.", { status: 400 });
-  const { auto_update_idle_sessions: auto, ...rest } = body;
+  const { auto_update_idle_sessions: auto, reclaim_on_capacity: places, ...rest } = body;
   const machine = decodeURIComponent(name);
-  const rows = await switches(call, choice, req.signal, { ...rest, machine, ...(auto === undefined ? {} : { auto_update: auto }) });
+  const rows = await switches(call, choice, req.signal, {
+    ...rest, machine, ...(auto === undefined ? {} : { auto_update: auto }),
+    ...(places === undefined ? {} : places === null ? { reclaim_reset: true } : { reclaim_on_capacity: places }),
+  });
   if (rows instanceof Response) return rows;
   const row = rows.find((r) => r.machine === machine);
   return row === undefined ? new Response(null, { status: 404 }) : Response.json(policy(row), { headers: { "cache-control": "no-store" } });

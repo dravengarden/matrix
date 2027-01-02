@@ -1,7 +1,21 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part8.generated.ts";
-import { Refusal, record, refusal, newer, type T_Detail, decodeDetail, type T_Id, decodeId, type T_AnswerInput, decodeAnswerInput, type T_PromptText, decodePromptText, type T_CallFlag, decodeCallFlag, type T_Count, decodeCount, array, type T_BlockedAccounts, decodeBlockedAccounts, type T_DraftMark, decodeDraftMark, type T_Attachments, decodeAttachments, type T_DraftSchedule, decodeDraftSchedule, type T_TranscriptLimit, decodeTranscriptLimit, type T_SearchText, decodeSearchText, type T_Erase, decodeErase, type T_Erased, decodeErased, type T_KeepFor, decodeKeepFor, type T_Gone, decodeGone, type T_GoneItems, decodeGoneItems, type T_DraftsGone, decodeDraftsGone, type T_KeptItems, decodeKeptItems, type T_Retention, decodeRetention, type T_FileName, decodeFileName, type T_FilePath, decodeFilePath, type T_UploadDigest, decodeUploadDigest, type T_VisibilityIds, decodeVisibilityIds } from "./contract.part8.generated.ts";
+import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_Detail, decodeDetail, type T_AnswerInput, decodeAnswerInput, type T_PromptText, decodePromptText, type T_CallFlag, decodeCallFlag, type T_Count, decodeCount, array, type T_BlockedAccounts, decodeBlockedAccounts, type T_DraftMark, decodeDraftMark, type T_Attachments, decodeAttachments, type T_DraftSchedule, decodeDraftSchedule, type T_TranscriptLimit, decodeTranscriptLimit, type T_SearchText, decodeSearchText, type T_Erase, decodeErase, type T_Erased, decodeErased, type T_KeepFor, decodeKeepFor, type T_Gone, decodeGone, type T_GoneItems, decodeGoneItems, type T_DraftsGone, decodeDraftsGone, type T_KeptItems, decodeKeptItems, type T_Retention, decodeRetention, type T_FileName, decodeFileName, type T_FilePath, decodeFilePath, type T_UploadDigest, decodeUploadDigest, type T_VisibilityIds, decodeVisibilityIds } from "./contract.part8.generated.ts";
 
+
+export type T_SideRead = { readonly session: T_Id; readonly operation?: T_Id };
+
+export function decodeSideRead(raw: unknown): T_SideRead | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "operation"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  const v_operation = Object.hasOwn(raw, "operation") ? decodeId(raw["operation"]) : undefined;
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  return { session: v_session, ...(v_operation === undefined ? {} : { operation: v_operation }) };
+}
 
 export type T_SideState = "ready" | "pending" | "answered" | "refused" | "unclear";
 

@@ -145,7 +145,9 @@ impl Joined {
             memory_reclaim: chosen
                 .memory_reclaim
                 .unwrap_or_else(|| file.get(&keys::SESSIONS_MEMORY_RECLAIM)),
-            reclaim_on_capacity: self.places(&chosen).unwrap_or(false),
+            // Left out while nobody chose: then a place is given at once.
+            reclaim_on_capacity: self.places(&chosen),
+            reclaim_rest_ms: u64::try_from(file.get(&keys::SESSIONS_RECLAIM_MIN_IDLE).as_millis())?,
             auto_update: self.auto_offered
                 && chosen
                     .auto_update
@@ -303,7 +305,10 @@ impl Joined {
             ensure!(machines.contains(machine), UNKNOWN);
             ensure!(self.auto_offered || ask.auto_update != Some(true), FIXED);
             self.db.write_with(|tx| {
-                let old = chosen(tx, machine)?;
+                let mut old = chosen(tx, machine)?;
+                if ask.reclaim_reset == Some(true) {
+                    old.reclaim_on_capacity = None;
+                }
                 let new = Chosen {
                     memory_reclaim: ask.memory_reclaim.or(old.memory_reclaim),
                     reclaim_on_capacity: ask.reclaim_on_capacity.or(old.reclaim_on_capacity),
@@ -434,10 +439,10 @@ mod tests {
             let ask = serde_json::from_value(json!({"machine":"m","reclaim_on_capacity":on}))?;
             service.maintain(&["m".into()], &ask)
         };
-        // The flag alone changes nothing: the switch is off, as the old service
-        // has it, and a place is given at once, as this one does.
+        // The flag alone changes nothing: a place is given at once.
         let shown = service.maintain(&["m".into()], &serde_json::from_value(json!({}))?)?;
-        assert!(!shown.machines[0].reclaim_on_capacity);
+        assert_eq!(shown.machines[0].reclaim_on_capacity, None);
+        assert_eq!(shown.machines[0].reclaim_rest_ms, HOUR);
         assert_eq!(service.givers(all())?, all());
         assert_eq!(service.rest_before_place()?, None);
         set(true)?;
@@ -448,6 +453,10 @@ mod tests {
         );
         set(false)?;
         assert!(service.givers(all())?.is_empty());
+        let reset = serde_json::from_value(json!({"machine":"m","reclaim_reset":true}))?;
+        assert_eq!(service.maintain(&["m".into()], &reset)?, shown);
+        assert_eq!(service.givers(all())?, all());
+        set(false)?;
         // Without the flag nobody sees the choice, and it does nothing.
         service.machine = None;
         assert_eq!(service.givers(all())?, all());

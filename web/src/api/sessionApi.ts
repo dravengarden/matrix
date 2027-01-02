@@ -45,7 +45,7 @@ export function fetchSessionMaintenanceRaw(signal?: AbortSignal): Promise<Respon
 
 export function updateMachineMaintenanceRaw(
   machineId: string,
-  payload: Record<string, boolean>,
+  payload: Record<string, boolean | null>,
 ): Promise<Response> {
   return apiFetch(`/api/machines/${encodeURIComponent(machineId)}/maintenance`, {
     method: "PUT",

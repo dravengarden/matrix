@@ -33,14 +33,16 @@ test("maintenance of an older service keeps its policies read-only, shows real o
 });
 
 test("a switch of a Machine is read, changed alone and refused with its reason", async () => {
-  const row = { machine: "demo", memory_reclaim: false, reclaim_on_capacity: true, auto_update: false };
+  const row = { machine: "demo", memory_reclaim: false, reclaim_on_capacity: true, reclaim_rest_ms: 3_600_000, auto_update: false };
+  const { reclaim_on_capacity: _, ...unset } = row;
   const asked: unknown[] = [];
   const call = async (path: string, init?: RequestInit) => {
     if (path !== "/v1/maintenance") return Response.json({ machines: [{ machine: "demo", connected: true, used: 0, since_ms: 1 }] });
     const ask: unknown = JSON.parse(typeof init?.body === "string" ? init.body : "");
     asked.push(ask);
     if (!record(ask)) throw new Error("No object");
-    return ask["machine"] === "gone" ? new Response("Unknown Machine", { status: 404 }) : Response.json({ machines: [{ ...row, ...ask }] });
+    return ask["machine"] === "gone" ? new Response("Unknown Machine", { status: 404 })
+      : Response.json({ machines: [ask["reclaim_reset"] === true ? unset : { ...row, ...ask }] });
   };
   const choice = { maintenance: true };
   const shown = await operationalRead(new Request("https://example.test/api/session-maintenance"), call, async () => [], choice);
@@ -49,8 +51,12 @@ test("a switch of a Machine is read, changed alone and refused with its reason",
   const put = (machine: string, body: unknown, offered: unknown = choice) =>
     change(new Request("https://example.test/", { method: "PUT", body: JSON.stringify(body) }), machine, call, offered);
   const changed = await put("demo", { auto_update_idle_sessions: true });
-  expect(await changed.json()).toEqual({ memory_reclaim: false, reclaim_on_capacity: true, auto_update_idle_sessions: true });
+  expect(await changed.json()).toEqual({ memory_reclaim: false, reclaim_on_capacity: true, reclaim_rest_ms: 3_600_000, auto_update_idle_sessions: true });
   expect(asked).toEqual([{}, { machine: "demo", auto_update: true }]);
+  // Nobody chose any more, which is not the same as off.
+  const reset = await put("demo", { reclaim_on_capacity: null });
+  expect(await reset.json()).toEqual({ memory_reclaim: false, reclaim_rest_ms: 3_600_000, auto_update_idle_sessions: false });
+  expect(asked.at(-1)).toEqual({ machine: "demo", reclaim_reset: true });
   expect((await put("gone", { memory_reclaim: true })).status).toBe(404);
   expect((await put("demo", { other: true })).status).toBe(400);
   expect((await put("demo", { memory_reclaim: true }, {})).status).toBe(404);
